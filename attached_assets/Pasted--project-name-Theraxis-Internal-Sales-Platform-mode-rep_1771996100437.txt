@@ -1,0 +1,367 @@
+{
+  "project": {
+    "name": "Theraxis Internal Sales Platform",
+    "mode": "replit",
+    "stack": {
+      "frontend": "Next.js (App Router) + Tailwind",
+      "backend": "Next.js Route Handlers",
+      "auth_db": "Supabase (same project as existing Theraxis)",
+      "ui_pattern": "Same UI components + layout + styling as existing Theraxis portals (reuse existing component library in repo)"
+    },
+    "constraints": {
+      "must_use_same_supabase_project": true,
+      "no_new_tools": true,
+      "multi_tenant": true,
+      "strict_rls": true,
+      "separate_internal_security_boundary": true,
+      "production_ready_mvp": true
+    }
+  },
+  "supabase": {
+    "connection": {
+      "env_vars": [
+        "NEXT_PUBLIC_SUPABASE_URL",
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+        "SUPABASE_SERVICE_ROLE_KEY"
+      ],
+      "notes": [
+        "Use the EXACT same Supabase project ref / URL currently used by your Customer/Admin portals.",
+        "Do NOT print secrets in logs.",
+        "Use anon key in browser client; service role only in server route handlers."
+      ]
+    },
+    "auth": {
+      "internal_user_model": "Use Supabase Auth users + a profile/roles table to grant internal access.",
+      "role_claim_source": "DB-based roles (preferred for MVP); optional JWT custom claims later."
+    }
+  },
+  "app": {
+    "portal": {
+      "name": "Internal Sales",
+      "route_prefix": "/internal",
+      "access_rule": "Only users with internal roles can access any /internal route.",
+      "login": "Use existing Supabase Auth login UI flow; redirect internal users to /internal/leads after login."
+    },
+    "navigation": {
+      "items": [
+        { "label": "Leads", "path": "/internal/leads" },
+        { "label": "Deals", "path": "/internal/deals" },
+        { "label": "Accounts", "path": "/internal/accounts" },
+        { "label": "Onboarding", "path": "/internal/onboarding" },
+        { "label": "Reports", "path": "/internal/reports" },
+        { "label": "Settings", "path": "/internal/settings", "role_required": ["internal_admin"] }
+      ],
+      "ui_requirements": [
+        "Use the same sidebar/header layout and same components as other Theraxis portals.",
+        "Same typography, spacing, button styles, table styles, empty states, and toast/error patterns."
+      ]
+    }
+  },
+  "features_mvp": {
+    "lead_ingestion": {
+      "sources": [
+        "Website webhooks",
+        "Manual quick-add",
+        "CSV import (other sites)"
+      ],
+      "webhook": {
+        "endpoint": "/api/internal/leads/webhook",
+        "idempotency": "Use request_id (or hash of payload + timestamp bucket) to prevent duplicates",
+        "spam_protection": "If website form includes captcha token, verify server-side",
+        "store_raw_payload": true
+      },
+      "csv_import": {
+        "ui": "Upload CSV -> mapping screen -> preview -> import",
+        "dedupe": "Flag possible duplicates by (phone/email/domain) + fuzzy name+city"
+      }
+    },
+    "lead_management": {
+      "lead_inbox": {
+        "filters": ["source", "city", "owner", "stage", "last_activity", "sla_breach"],
+        "actions": ["bulk_assign", "bulk_stage_update", "merge_duplicates (optional)"],
+        "performance": "Server-side pagination + filtering"
+      },
+      "lead_detail": {
+        "sections": ["lead_profile", "contacts", "activity_timeline", "notes", "tasks", "qualification"],
+        "actions": ["assign_owner", "change_stage", "log_activity", "create_task", "create_deal"]
+      }
+    },
+    "deals_pipeline": {
+      "stages": [
+        "New",
+        "Contacted",
+        "Qualified",
+        "Demo Scheduled",
+        "Demo Completed",
+        "Proposal Sent",
+        "Negotiation",
+        "Won",
+        "Lost"
+      ],
+      "deal_fields": ["stage", "expected_value", "plan_selected", "expected_close_date", "probability"],
+      "proposal_builder": {
+        "type": "template-based",
+        "output": "HTML + (optional) PDF later",
+        "versioning": "Store latest proposal content + metadata"
+      }
+    },
+    "activities_tasks": {
+      "activity_types": ["call", "whatsapp", "email", "meeting", "demo", "note"],
+      "tasks": {
+        "fields": ["title", "due_at", "assigned_to", "status", "linked_to_lead_or_deal"],
+        "notifications": "In-app notifications for overdue/SLA breaches (email later)"
+      }
+    },
+    "win_to_provisioning": {
+      "cta": "Convert to Customer",
+      "required_inputs": ["tenant_name", "center_name(s)", "city(s)", "owner_admin_email_or_phone", "plan_selected"],
+      "system_actions": [
+        "Create tenant record",
+        "Create center record(s)",
+        "Create tenant owner admin invite",
+        "Create onboarding checklist/project"
+      ],
+      "safety": [
+        "Provisioning must be transactional or compensating (no half-created tenants).",
+        "Audit log must record provisioning events."
+      ]
+    },
+    "reports": {
+      "metrics": [
+        "Leads by source (date range)",
+        "Funnel conversion counts",
+        "Avg time in stage",
+        "Win rate by rep",
+        "Revenue projection (simple)"
+      ]
+    }
+  },
+  "database": {
+    "schema": "internal_sales",
+    "tables": [
+      {
+        "name": "internal_users",
+        "purpose": "Map auth user -> internal role(s) and team",
+        "columns": [
+          { "name": "user_id", "type": "uuid", "pk": true, "references": "auth.users.id" },
+          { "name": "email", "type": "text" },
+          { "name": "full_name", "type": "text" },
+          { "name": "role", "type": "text", "enum": ["internal_admin", "sales_manager", "sales_rep", "ops", "finance", "support_internal"] },
+          { "name": "team_id", "type": "uuid", "nullable": true },
+          { "name": "is_active", "type": "boolean", "default": true },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "leads",
+        "purpose": "Lead intake from website and other sources",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "source", "type": "text", "enum": ["website", "partner", "directory", "manual", "import", "ads"] },
+          { "name": "source_detail", "type": "text", "nullable": true },
+          { "name": "clinic_name", "type": "text" },
+          { "name": "city", "type": "text" },
+          { "name": "phone", "type": "text", "nullable": true },
+          { "name": "email", "type": "text", "nullable": true },
+          { "name": "website", "type": "text", "nullable": true },
+          { "name": "interest", "type": "text", "nullable": true },
+          { "name": "therapists_range", "type": "text", "nullable": true },
+          { "name": "students_range", "type": "text", "nullable": true },
+          { "name": "multi_location", "type": "boolean", "default": false },
+          { "name": "stage", "type": "text", "enum": ["New", "Contacted", "Qualified", "Demo Scheduled", "Demo Completed", "Proposal Sent", "Negotiation", "Won", "Lost"], "default": "New" },
+          { "name": "owner_user_id", "type": "uuid", "nullable": true, "references": "auth.users.id" },
+          { "name": "notes", "type": "text", "nullable": true },
+          { "name": "raw_payload", "type": "jsonb", "nullable": true },
+          { "name": "dedupe_key", "type": "text", "nullable": true },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" },
+          { "name": "updated_at", "type": "timestamptz", "default": "now()" }
+        ],
+        "constraints": [
+          "At least one of phone/email must be present (check constraint).",
+          "Index on (phone), (email), (website), (city), (stage), (owner_user_id)."
+        ]
+      },
+      {
+        "name": "accounts",
+        "purpose": "Prospect organization (chain/single clinic) created during qualification",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "name", "type": "text" },
+          { "name": "primary_city", "type": "text", "nullable": true },
+          { "name": "website", "type": "text", "nullable": true },
+          { "name": "is_chain", "type": "boolean", "default": false },
+          { "name": "owner_user_id", "type": "uuid", "nullable": true, "references": "auth.users.id" },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "contacts",
+        "purpose": "People at prospect (owner/manager/billing)",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "account_id", "type": "uuid", "references": "internal_sales.accounts.id" },
+          { "name": "full_name", "type": "text" },
+          { "name": "role", "type": "text", "nullable": true },
+          { "name": "phone", "type": "text", "nullable": true },
+          { "name": "email", "type": "text", "nullable": true },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "deals",
+        "purpose": "Opportunity pipeline linked to lead/account",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "lead_id", "type": "uuid", "references": "internal_sales.leads.id" },
+          { "name": "account_id", "type": "uuid", "nullable": true, "references": "internal_sales.accounts.id" },
+          { "name": "stage", "type": "text", "enum": ["New", "Contacted", "Qualified", "Demo Scheduled", "Demo Completed", "Proposal Sent", "Negotiation", "Won", "Lost"], "default": "New" },
+          { "name": "expected_value", "type": "numeric", "nullable": true },
+          { "name": "plan_selected", "type": "text", "nullable": true },
+          { "name": "expected_close_date", "type": "date", "nullable": true },
+          { "name": "probability", "type": "int", "nullable": true },
+          { "name": "owner_user_id", "type": "uuid", "nullable": true, "references": "auth.users.id" },
+          { "name": "lost_reason", "type": "text", "nullable": true },
+          { "name": "competitor", "type": "text", "nullable": true },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" },
+          { "name": "updated_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "activities",
+        "purpose": "All timeline events for leads/deals",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "lead_id", "type": "uuid", "nullable": true, "references": "internal_sales.leads.id" },
+          { "name": "deal_id", "type": "uuid", "nullable": true, "references": "internal_sales.deals.id" },
+          { "name": "type", "type": "text", "enum": ["call", "whatsapp", "email", "meeting", "demo", "note"] },
+          { "name": "summary", "type": "text" },
+          { "name": "created_by", "type": "uuid", "references": "auth.users.id" },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "tasks",
+        "purpose": "Follow-ups and reminders",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "lead_id", "type": "uuid", "nullable": true, "references": "internal_sales.leads.id" },
+          { "name": "deal_id", "type": "uuid", "nullable": true, "references": "internal_sales.deals.id" },
+          { "name": "title", "type": "text" },
+          { "name": "due_at", "type": "timestamptz" },
+          { "name": "assigned_to", "type": "uuid", "references": "auth.users.id" },
+          { "name": "status", "type": "text", "enum": ["open", "done", "canceled"], "default": "open" },
+          { "name": "created_by", "type": "uuid", "references": "auth.users.id" },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "provisioning",
+        "purpose": "Record of conversion to customer and provisioning state",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "deal_id", "type": "uuid", "references": "internal_sales.deals.id" },
+          { "name": "tenant_id", "type": "uuid", "nullable": true },
+          { "name": "center_ids", "type": "uuid[]", "nullable": true },
+          { "name": "owner_admin_email", "type": "text" },
+          { "name": "status", "type": "text", "enum": ["pending", "created", "invite_sent", "failed"], "default": "pending" },
+          { "name": "error", "type": "text", "nullable": true },
+          { "name": "created_by", "type": "uuid", "references": "auth.users.id" },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      },
+      {
+        "name": "audit_log",
+        "purpose": "Immutable audit events for internal platform",
+        "columns": [
+          { "name": "id", "type": "uuid", "pk": true },
+          { "name": "entity_type", "type": "text" },
+          { "name": "entity_id", "type": "uuid" },
+          { "name": "action", "type": "text" },
+          { "name": "metadata", "type": "jsonb", "nullable": true },
+          { "name": "actor_user_id", "type": "uuid", "references": "auth.users.id" },
+          { "name": "created_at", "type": "timestamptz", "default": "now()" }
+        ]
+      }
+    ],
+    "rls": {
+      "enabled_on_all_tables": true,
+      "policy_principles": [
+        "Deny by default",
+        "Only internal users with internal_users.is_active = true can access",
+        "sales_rep: only rows where owner_user_id = auth.uid() (or assigned_to for tasks)",
+        "sales_manager/internal_admin: broader visibility",
+        "ops: access provisioning + onboarding modules"
+      ],
+      "helper_functions": [
+        "internal_sales.is_internal_user(auth.uid()) -> boolean",
+        "internal_sales.internal_role(auth.uid()) -> text"
+      ]
+    }
+  },
+  "api_routes": {
+    "server_only": [
+      "/api/internal/leads/webhook (ingest website leads)",
+      "/api/internal/import/csv (parse + create leads)",
+      "/api/internal/provisioning/convert (create tenant + centers + invite)"
+    ],
+    "rules": [
+      "All routes require internal auth except webhook (webhook uses signature/captcha validation).",
+      "Use service role key ONLY in provisioning route.",
+      "Never expose service role key to client."
+    ]
+  },
+  "pages_mvp": [
+    {
+      "path": "/internal/leads",
+      "ui": ["table", "filters", "pagination", "bulk actions", "sla badges"],
+      "actions": ["open lead", "assign owner", "change stage"]
+    },
+    {
+      "path": "/internal/leads/[leadId]",
+      "ui": ["profile", "timeline", "tasks", "qualification panel"],
+      "actions": ["log activity", "create task", "create deal", "convert to customer (if deal won)"]
+    },
+    {
+      "path": "/internal/deals",
+      "ui": ["kanban pipeline + list toggle", "filters"],
+      "actions": ["drag/drop stage", "open deal"]
+    },
+    {
+      "path": "/internal/deals/[dealId]",
+      "ui": ["deal header", "proposal panel", "timeline", "convert to customer"],
+      "actions": ["generate proposal", "mark won/lost"]
+    },
+    {
+      "path": "/internal/onboarding",
+      "ui": ["won deals list", "provisioning status", "checklists (simple)"]
+    },
+    {
+      "path": "/internal/reports",
+      "ui": ["date range picker", "charts/tables"],
+      "metrics": ["leads by source", "funnel counts", "win rate", "avg stage time"]
+    }
+  ],
+  "acceptance_tests": [
+    "Website webhook creates a lead and it appears in /internal/leads within 5 seconds.",
+    "CSV import maps columns correctly and flags duplicates.",
+    "Sales rep can: assign owner (if permitted), change stage, log activity, create task.",
+    "Manager can reassign any lead in scope.",
+    "Convert to customer creates tenant + centers and sends owner invite (no half-state).",
+    "Audit log contains stage changes and provisioning events.",
+    "RLS: non-internal users cannot access any internal_sales tables."
+  ],
+  "build_instructions_for_replit": {
+    "steps": [
+      "1) In Replit, open your existing Theraxis repo (same UI codebase).",
+      "2) Add a new route group /internal using the same layout components as other portals.",
+      "3) In Replit Secrets, set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY to match your existing Supabase project.",
+      "4) In Supabase SQL editor, create schema internal_sales, tables, functions, and RLS policies.",
+      "5) Implement API routes for webhook ingestion and provisioning using server-side Supabase client.",
+      "6) Implement /internal/leads list + detail first, then deals, then onboarding, then reports."
+    ],
+    "do_not": [
+      "Do not create a new Supabase project.",
+      "Do not add non-approved services."
+    ]
+  }
+}
